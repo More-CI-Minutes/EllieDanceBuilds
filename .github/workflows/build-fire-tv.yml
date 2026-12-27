@@ -1,69 +1,88 @@
+
 name: Build and Publish Ellie Dance Storage Apps
+
 on:
   workflow_dispatch:
+  repository_dispatch:
+    types:
+      - build-ellie
   push:
     branches:
       - main
-    paths:
-      - 'app/**'
-      - 'desktop/**'
-      - 'ios/**'
-      - 'build.gradle'
-      - 'settings.gradle'
-      - 'gradle.properties'
-      - 'Ellie Dance Storage Icon.png'
-      - '.github/workflows/build-fire-tv-apk.yml'
+
 permissions:
   contents: write
+
 concurrency:
   group: ellie-dance-storage-build
   cancel-in-progress: false
+
+env:
+  SOURCE_REPO: AitherNexus/EllieDanceStoreage
+  SOURCE_BRANCH: main
+
 jobs:
-  # ================================================
-  # ANDROID / FIRE TV APK
-  # ================================================
+  # ============================================
+  # FIRE TV / ANDROID APK
+  # ============================================
   build-android:
     name: Build Fire TV APK
     runs-on: ubuntu-latest
     timeout-minutes: 60
+
     outputs:
       version_name: ${{ steps.version.outputs.version_name }}
       version_code: ${{ steps.version.outputs.version_code }}
+
     steps:
-      - name: Checkout repository
+      - name: Checkout Ellie Dance Storage source
         uses: actions/checkout@v5
+        with:
+          repository: AitherNexus/EllieDanceStoreage
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: source
+          fetch-depth: 0
+
       - name: Set up Java 17
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install Gradle 8.7
+
+      - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: |
-            platform-tools
-            platforms;android-35
-            build-tools;35.0.0
-      - name: Verify Android project
+
+      - name: Install Android SDK packages
         shell: bash
+        run: |
+          set -e
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      - name: Verify Android project
+        working-directory: source
         run: |
           set -e
           test -f build.gradle
           test -f settings.gradle
           test -f app/build.gradle
-          echo "Android project files found."
-          echo "Gradle version:"
-          gradle --version
-      # Keep the same cache key used by the existing Android workflow.
+          echo "Android project found."
+
       - name: Restore signing key
         uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
-          key: ellie-dance-storage-debug-signing-v1
+          key: ellie-dance-storage-signing-key-v1
+
       - name: Configure persistent signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.ELLIE_KEYSTORE_BASE64 }}
@@ -71,12 +90,12 @@ jobs:
         run: |
           set -e
           mkdir -p ~/.android
+
           if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "Restoring configured signing key."
-            printf '%s' "$KEYSTORE_BASE64" \
-              | base64 -d > ~/.android/debug.keystore
+            echo "$KEYSTORE_BASE64" | base64 -d \
+              > ~/.android/debug.keystore
           elif [ ! -f ~/.android/debug.keystore ]; then
-            echo "::warning::No persistent signing key secret was supplied. Generating a debug key."
+            echo "::warning::Generating a debug signing key."
             keytool -genkeypair -v \
               -keystore ~/.android/debug.keystore \
               -storepass android \
@@ -86,147 +105,203 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
-          else
-            echo "Using the cached signing key."
           fi
+
           echo "ELLIE_KEYSTORE_FILE=$HOME/.android/debug.keystore" \
             >> "$GITHUB_ENV"
+
       - name: Set Android version
         id: version
+        working-directory: source
         shell: bash
         run: |
           set -e
+
           VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
           VERSION_NAME="1.2.${VERSION_CODE}"
+
           sed -i -E \
             "s/versionCode[[:space:]]+[0-9]+/versionCode ${VERSION_CODE}/" \
             app/build.gradle
+
           sed -i -E \
             "s/versionName[[:space:]]+'[^']*'/versionName '${VERSION_NAME}'/" \
             app/build.gradle
+
           echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
-          grep -E 'versionCode|versionName' app/build.gradle
+
       - name: Build Fire TV APK
+        working-directory: source
         shell: bash
         run: |
           set -o pipefail
+
           if ! gradle \
             --no-daemon \
             --stacktrace \
             :app:assembleDebug 2>&1 | tee android-build.log; then
+
             echo "::error::Android build failed."
-            echo "Relevant build errors:"
+
             grep -i -E 'error|failed|exception|could not' \
               android-build.log | tail -80 || true
+
             exit 1
           fi
+
       - name: Verify APK
-        shell: bash
+        working-directory: source
         run: |
           set -e
+
           APK="app/build/outputs/apk/debug/app-debug.apk"
+
           if [ ! -s "$APK" ]; then
             echo "::error::APK was not generated."
             find app/build -type f | head -200
             exit 1
           fi
-          mkdir -p output
-          cp "$APK" output/Ellie-Dance-Storage-Fire-TV.apk
-          echo "APK successfully built."
-          ls -lh output/
+
+          mkdir -p ../output/android
+          cp "$APK" ../output/android/Ellie-Dance-Storage-Fire-TV.apk
+
       - name: Upload Fire TV APK
         uses: actions/upload-artifact@v4
         with:
           name: Ellie-Fire-TV-APK
-          path: output/Ellie-Dance-Storage-Fire-TV.apk
+          path: output/android/Ellie-Dance-Storage-Fire-TV.apk
           if-no-files-found: error
           retention-days: 30
-  # ================================================
+
+  # ============================================
   # WINDOWS DESKTOP INSTALLER
-  # ================================================
+  # ============================================
   build-windows:
     name: Build Windows Installer
     runs-on: windows-latest
     timeout-minutes: 45
+
     steps:
-      - name: Checkout repository
+      - name: Checkout Ellie Dance Storage source
         uses: actions/checkout@v5
+        with:
+          repository: AitherNexus/EllieDanceStoreage
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: source
+
       - name: Set up Node.js
         uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: desktop/package-lock.json
+          cache-dependency-path: source/desktop/package-lock.json
+
       - name: Install dependencies
-        working-directory: desktop
+        working-directory: source/desktop
         run: npm ci
+
       - name: Set Windows version
-        working-directory: desktop
+        working-directory: source/desktop
         shell: pwsh
         run: |
           npm version "1.0.${{ github.run_number }}" `
             --no-git-tag-version `
             --allow-same-version
+
       - name: Build Windows installer
-        working-directory: desktop
+        working-directory: source/desktop
         shell: pwsh
-        run: |
-          npm run build:win
+        run: npm run build:win
+
       - name: Verify Windows installer
         shell: pwsh
         run: |
-          $installer = "desktop/dist/Ellie-Dance-Storage-Setup.exe"
+          $installer = "source/desktop/dist/Ellie-Dance-Storage-Setup.exe"
+
           if (!(Test-Path $installer)) {
-            Write-Host "Build output:"
-            if (Test-Path "desktop/dist") {
-              Get-ChildItem "desktop/dist" -Recurse
+            if (Test-Path "source/desktop/dist") {
+              Get-ChildItem "source/desktop/dist" -Recurse
             }
             throw "Windows installer was not generated."
           }
-          Get-Item $installer
+
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
           name: Ellie-Windows-Installer
           path: |
-            desktop/dist/Ellie-Dance-Storage-Setup.exe
-            desktop/dist/Ellie-Dance-Storage-Setup.exe.blockmap
-            desktop/dist/latest.yml
+            source/desktop/dist/Ellie-Dance-Storage-Setup.exe
+            source/desktop/dist/Ellie-Dance-Storage-Setup.exe.blockmap
+            source/desktop/dist/latest.yml
           if-no-files-found: error
           retention-days: 30
-  # ================================================
-  # IOS IPA
-  # ================================================
+
+  # ============================================
+  # IOS APP
+  # ============================================
   build-ios:
     name: Build iOS IPA
     runs-on: macos-26
     timeout-minutes: 60
+
     defaults:
       run:
         shell: bash
-        working-directory: ios
+        working-directory: source/ios
+
     steps:
-      - name: Checkout repository
+      - name: Checkout Ellie Dance Storage source
         uses: actions/checkout@v5
-      - name: Verify Xcode
+        with:
+          repository: AitherNexus/EllieDanceStoreage
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: source
+
+      - name: Select Xcode 26
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.0'
+
+      - name: Verify Xcode and iOS SDK
         run: |
+          set -e
+
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
+
+          XCODE_VERSION="$(xcodebuild -version | awk '/Xcode/{print $2}')"
+          IOS_SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
+
+          if [[ "${XCODE_VERSION%%.*}" -lt 26 ]]; then
+            echo "::error::Xcode 26 or newer is required."
+            exit 1
+          fi
+
+          if [[ "${IOS_SDK_VERSION%%.*}" -lt 26 ]]; then
+            echo "::error::The iOS 26 SDK is required."
+            exit 1
+          fi
+
       - name: Install XcodeGen
-        run: |
-          brew install xcodegen
+        run: brew install xcodegen
+
       - name: Generate Xcode project
-        run: |
-          xcodegen generate
+        run: xcodegen generate
+
       - name: Verify generated project
         run: |
+          set -e
           test -d EllieDanceStorage.xcodeproj
           xcodebuild -list -project EllieDanceStorage.xcodeproj
+
       - name: Build iOS app
         run: |
           set -o pipefail
           mkdir -p build
+
           if ! xcodebuild \
             -project EllieDanceStorage.xcodeproj \
             -scheme EllieDanceStorage \
@@ -238,74 +313,91 @@ jobs:
             MARKETING_VERSION="1.0.${GITHUB_RUN_NUMBER}" \
             CODE_SIGNING_ALLOWED=NO \
             build > build/build.log 2>&1; then
+
             echo "::error::iOS build failed."
-            echo "Xcode errors:"
+
             grep -E 'error:|BUILD FAILED' \
               build/build.log | sort -u | head -80 || true
-            echo "Last 100 lines:"
+
             tail -100 build/build.log
             exit 1
           fi
+
           echo "iOS build succeeded."
+
       - name: Package unsigned IPA
         run: |
           set -e
+
           APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/EllieDanceStorage.app"
+
           if [ ! -d "$APP_PATH" ]; then
             echo "::error::iOS application was not generated."
             find build/DerivedData/Build/Products -maxdepth 5 -print
             exit 1
           fi
+
           mkdir -p build/ipa/Payload
           cp -R "$APP_PATH" build/ipa/Payload/
+
           cd build/ipa
-          /usr/bin/zip -qry Ellie-Dance-Storage.ipa Payload
+          zip -qry Ellie-Dance-Storage.ipa Payload
+
           test -s Ellie-Dance-Storage.ipa
-          echo "IPA successfully generated."
-          ls -lh Ellie-Dance-Storage.ipa
+
       - name: Upload iOS IPA
         uses: actions/upload-artifact@v4
         with:
           name: Ellie-iOS-IPA
-          path: ios/build/ipa/Ellie-Dance-Storage.ipa
+          path: source/ios/build/ipa/Ellie-Dance-Storage.ipa
           if-no-files-found: error
           retention-days: 30
-      - name: Print iOS build errors if failed
+
+      - name: Print iOS diagnostics
         if: failure()
         run: |
-          echo "iOS diagnostic output:"
           tail -150 build/build.log 2>/dev/null || true
-  # ================================================
-  # PUBLISH DOWNLOADS TO WEBSITE
-  # ================================================
+
+  # ============================================
+  # PUBLISH DOWNLOADS TO MAIN REPOSITORY
+  # ============================================
   publish-downloads:
     name: Publish Website Downloads
     runs-on: ubuntu-latest
+
     needs:
       - build-android
       - build-windows
       - build-ios
+
     steps:
-      - name: Checkout repository
+      - name: Checkout main source repository
         uses: actions/checkout@v5
         with:
+          repository: AitherNexus/EllieDanceStoreage
           ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: source
           fetch-depth: 0
+
       - name: Download Fire TV APK
         uses: actions/download-artifact@v4
         with:
           name: Ellie-Fire-TV-APK
           path: downloads/apk
+
       - name: Download Windows installer
         uses: actions/download-artifact@v4
         with:
           name: Ellie-Windows-Installer
           path: downloads/windows
+
       - name: Download iOS IPA
         uses: actions/download-artifact@v4
         with:
           name: Ellie-iOS-IPA
           path: downloads/ios
+
       - name: Publish downloads
         shell: bash
         env:
@@ -314,69 +406,86 @@ jobs:
           IOS_VERSION: 1.0.${{ github.run_number }}
         run: |
           set -e
+
+          cd source
+
           git fetch origin main
           git reset --hard origin/main
+
           mkdir -p public
-          # Fire TV APK: stable website address.
-          cp downloads/apk/Ellie-Dance-Storage-Fire-TV.apk \
+
+          cp ../downloads/apk/Ellie-Dance-Storage-Fire-TV.apk \
             public/firetv.apk
+
           printf '{ "version": "%s", "versionCode": %s }\n' \
             "$ANDROID_VERSION" \
             "$ANDROID_VERSION_CODE" \
             > public/update-version.json
-          # iOS IPA: publish at the stable address when it fits
-          # within the website's static asset size limit.
-          IPA="downloads/ios/Ellie-Dance-Storage.ipa"
+
+          IPA="../downloads/ios/Ellie-Dance-Storage.ipa"
           IPA_SIZE=$(stat -c %s "$IPA")
+
           if [ "$IPA_SIZE" -lt 25000000 ]; then
             cp "$IPA" public/Ellie-Dance-Storage.ipa
+
             printf '{ "version": "%s", "build": %s }\n' \
               "$IOS_VERSION" \
               "$GITHUB_RUN_NUMBER" \
               > public/ios-version.json
           else
-            echo "::warning::IPA exceeds the website asset size limit. It will still be included in the GitHub release."
+            echo "::warning::IPA is larger than 25 MB."
           fi
+
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
           git add public/firetv.apk public/update-version.json
+
           if [ -f public/Ellie-Dance-Storage.ipa ]; then
             git add public/Ellie-Dance-Storage.ipa public/ios-version.json
           fi
+
           if ! git diff --cached --quiet; then
             git commit -m "Publish Ellie Dance Storage downloads [skip ci]"
             git push origin HEAD:main
           else
             echo "No download changes to publish."
           fi
-  # ================================================
-  # CREATE GITHUB RELEASE
-  # ================================================
+
+  # ============================================
+  # CREATE RELEASE IN BUILD REPOSITORY
+  # ============================================
   publish-release:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
+
     needs:
       - build-android
       - build-windows
       - build-ios
       - publish-downloads
+
     steps:
       - name: Download Fire TV APK
         uses: actions/download-artifact@v4
         with:
           name: Ellie-Fire-TV-APK
           path: release/firetv
+
       - name: Download Windows installer
         uses: actions/download-artifact@v4
         with:
           name: Ellie-Windows-Installer
           path: release/windows
+
       - name: Download iOS IPA
         uses: actions/download-artifact@v4
         with:
           name: Ellie-iOS-IPA
           path: release/ios
-      - name: Create release
+
+      - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ github.token }}
@@ -385,18 +494,22 @@ jobs:
           target_commitish: ${{ github.sha }}
           body: |
             Automated Ellie Dance Storage release.
+
             Included builds:
             - Fire TV APK
             - Windows desktop installer
             - iOS unsigned IPA
+
             The iOS IPA is unsigned and requires an appropriate
             Apple signing and installation method.
+
           files: |
             release/firetv/Ellie-Dance-Storage-Fire-TV.apk
             release/windows/Ellie-Dance-Storage-Setup.exe
             release/windows/Ellie-Dance-Storage-Setup.exe.blockmap
             release/windows/latest.yml
             release/ios/Ellie-Dance-Storage.ipa
+
           draft: false
           prerelease: false
           make_latest: true
