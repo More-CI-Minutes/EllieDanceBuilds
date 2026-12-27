@@ -20,7 +20,6 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # Download the ORIGINAL Ellie Dance Storage source.
       - name: Checkout Ellie Dance Storage
         uses: actions/checkout@v5
         with:
@@ -36,7 +35,7 @@ jobs:
           java-version: '17'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
@@ -45,7 +44,6 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      # Preserve the signing key so future APKs can update existing installations.
       - name: Restore persistent app signing key
         uses: actions/cache@v4
         with:
@@ -61,7 +59,6 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ]; then
             printf '%s' "$KEYSTORE_BASE64" | base64 -d > ~/.android/debug.keystore
           elif [ ! -f ~/.android/debug.keystore ]; then
-            echo "::warning::A new signing key is being created."
             keytool -genkeypair -v \
               -keystore ~/.android/debug.keystore \
               -storepass android \
@@ -73,14 +70,6 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-          echo "ELLIE_KEYSTORE_FILE=$HOME/.android/debug.keystore" >> "$GITHUB_ENV"
-
-      - name: Set Android app version
-        run: |
-          sed -i "s/versionCode [0-9][0-9]*/versionCode ${{ github.run_number }}/" app/build.gradle
-          sed -i "s/versionName '[^']*'/versionName '1.2.${{ github.run_number }}'/" app/build.gradle
-
-      # Uses the official project's Gradle build command.
       - name: Build Fire TV APK
         run: gradle --no-daemon :app:assembleDebug
 
