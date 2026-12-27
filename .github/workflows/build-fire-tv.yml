@@ -8,12 +8,17 @@ on:
       - main
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ellie-fire-tv-build
+  cancel-in-progress: true
 
 jobs:
   build:
     name: Build Fire TV APK
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Download Ellie Dance Storage source
@@ -23,38 +28,71 @@ jobs:
           ref: main
           token: ${{ secrets.SOURCE_REPO_TOKEN }}
           path: source
+          persist-credentials: false
+
+      - name: Check Android project
+        working-directory: source
+        run: |
+          echo "Checking Android project files..."
+          test -f gradlew || {
+            echo "::error::Gradle wrapper (gradlew) is missing."
+            exit 1
+          }
+          test -f settings.gradle -o -f settings.gradle.kts || {
+            echo "::error::Gradle settings file is missing."
+            exit 1
+          }
+          test -f app/build.gradle -o -f app/build.gradle.kts || {
+            echo "::error::Android app Gradle file is missing."
+            exit 1
+          }
 
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK packages
-        run: |
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+        with:
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Build Fire TV APK
         working-directory: source
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug
+          ./gradlew --no-daemon --stacktrace :app:assembleDebug
 
-      - name: Prepare APK
+      - name: Verify APK
         run: |
-          mkdir -p output
-          cp source/app/build/outputs/apk/debug/app-debug.apk \
-            output/Ellie-Dance-Storage-Fire-TV.apk
+          APK="source/app/build/outputs/apk/debug/app-debug.apk"
 
-      - name: Upload APK
+          if [ ! -f "$APK" ]; then
+            echo "::error::APK was not generated."
+            find source/app/build/outputs -type f 2>/dev/null || true
+            exit 1
+          fi
+
+          mkdir -p output
+          cp "$APK" "output/Ellie-Dance-Storage-Fire-TV.apk"
+
+          echo "APK successfully generated."
+          ls -lh output/
+
+      - name: Upload Fire TV APK
         uses: actions/upload-artifact@v4
         with:
           name: Ellie-Dance-Storage-Fire-TV
           path: output/Ellie-Dance-Storage-Fire-TV.apk
+          if-no-files-found: error
           retention-days: 30
