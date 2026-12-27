@@ -2,7 +2,7 @@
 name: Build Ellie Dance Storage Fire TV APK
 
 permissions:
-  contents: read
+  contents: write
 
 on:
   workflow_dispatch:
@@ -85,12 +85,27 @@ jobs:
 
           mkdir -p output
           cp "$APK" output/Ellie-Dance-Storage-Fire-TV.apk
+
+          echo "APK successfully generated:"
           ls -lh output/
 
-      - name: Upload Fire TV APK
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Ellie-Dance-Storage-Fire-TV-APK
           path: output/Ellie-Dance-Storage-Fire-TV.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: fire-tv-build-${{ github.run_number }}
+          name: Ellie Dance Storage Fire TV Build ${{ github.run_number }}
+          body: |
+            Automated Ellie Dance Storage Fire TV build.
+
+            Download the APK below and install it on your Fire TV.
+          files: output/Ellie-Dance-Storage-Fire-TV.apk
+          generate_release_notes: true
+          fail_on_unmatched_files: true
