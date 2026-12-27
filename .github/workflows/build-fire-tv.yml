@@ -17,13 +17,9 @@ concurrency:
   group: ellie-dance-storage-build
   cancel-in-progress: false
 
-env:
-  SOURCE_REPO: AitherNexus/EllieDanceStoreage
-  SOURCE_BRANCH: main
-
 jobs:
   # ============================================
-  # FIRE TV / ANDROID APK
+  # ANDROID / FIRE TV APK
   # ============================================
   build-android:
     name: Build Fire TV APK
@@ -50,7 +46,7 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle 8.7
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
@@ -62,7 +58,9 @@ jobs:
         shell: bash
         run: |
           set -e
+
           yes | sdkmanager --licenses >/dev/null || true
+
           sdkmanager \
             "platform-tools" \
             "platforms;android-35" \
@@ -70,12 +68,17 @@ jobs:
 
       - name: Verify Android project
         working-directory: source
+        shell: bash
         run: |
           set -e
+
+          echo "Checking Android project..."
+
           test -f build.gradle
           test -f settings.gradle
           test -f app/build.gradle
-          echo "Android project found."
+
+          echo "Android project files found."
 
       - name: Restore signing key
         uses: actions/cache@v4
@@ -89,13 +92,18 @@ jobs:
         shell: bash
         run: |
           set -e
+
           mkdir -p ~/.android
 
           if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d \
-              > ~/.android/debug.keystore
+            echo "Restoring persistent signing key."
+
+            printf '%s' "$KEYSTORE_BASE64" \
+              | base64 -d > ~/.android/debug.keystore
+
           elif [ ! -f ~/.android/debug.keystore ]; then
-            echo "::warning::Generating a debug signing key."
+            echo "::warning::No persistent signing key supplied."
+
             keytool -genkeypair -v \
               -keystore ~/.android/debug.keystore \
               -storepass android \
@@ -131,27 +139,66 @@ jobs:
           echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
 
+          grep -E 'versionCode|versionName' app/build.gradle
+
+      - name: Diagnose Android build environment
+        working-directory: source
+        shell: bash
+        run: |
+          echo "========== JAVA =========="
+          java -version
+
+          echo "========== GRADLE =========="
+          gradle --version
+
+          echo "========== ANDROID SDK =========="
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          sdkmanager --list_installed || true
+
+          echo "========== PROJECT FILES =========="
+          ls -la
+          ls -la app
+
+          echo "========== GRADLE FILES =========="
+          find . -maxdepth 3 \
+            \( -name "*.gradle" -o -name "*.gradle.kts" \) \
+            -print
+
       - name: Build Fire TV APK
         working-directory: source
         shell: bash
         run: |
           set -o pipefail
 
+          echo "Starting Ellie Dance Storage Android build..."
+
           if ! gradle \
             --no-daemon \
             --stacktrace \
+            --info \
             :app:assembleDebug 2>&1 | tee android-build.log; then
 
             echo "::error::Android build failed."
 
-            grep -i -E 'error|failed|exception|could not' \
-              android-build.log | tail -80 || true
+            echo "========== IMPORTANT ERRORS =========="
+
+            grep -i -E \
+              'error|failed|exception|could not|cause:' \
+              android-build.log | tail -120 || true
+
+            echo "========== LAST 150 LINES =========="
+
+            tail -150 android-build.log
 
             exit 1
           fi
 
+          echo "Android build completed."
+
       - name: Verify APK
         working-directory: source
+        shell: bash
         run: |
           set -e
 
@@ -159,12 +206,19 @@ jobs:
 
           if [ ! -s "$APK" ]; then
             echo "::error::APK was not generated."
+
+            echo "Available build files:"
             find app/build -type f | head -200
+
             exit 1
           fi
 
           mkdir -p ../output/android
-          cp "$APK" ../output/android/Ellie-Dance-Storage-Fire-TV.apk
+
+          cp "$APK" \
+            ../output/android/Ellie-Dance-Storage-Fire-TV.apk
+
+          ls -lh ../output/android/
 
       - name: Upload Fire TV APK
         uses: actions/upload-artifact@v4
@@ -173,6 +227,16 @@ jobs:
           path: output/android/Ellie-Dance-Storage-Fire-TV.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Upload Android build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ellie-Android-Build-Diagnostics
+          path: |
+            source/android-build.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   # ============================================
   # WINDOWS DESKTOP INSTALLER
@@ -213,7 +277,8 @@ jobs:
       - name: Build Windows installer
         working-directory: source/desktop
         shell: pwsh
-        run: npm run build:win
+        run: |
+          npm run build:win
 
       - name: Verify Windows installer
         shell: pwsh
@@ -224,8 +289,11 @@ jobs:
             if (Test-Path "source/desktop/dist") {
               Get-ChildItem "source/desktop/dist" -Recurse
             }
+
             throw "Windows installer was not generated."
           }
+
+          Get-Item $installer
 
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4
@@ -239,7 +307,7 @@ jobs:
           retention-days: 30
 
   # ============================================
-  # IOS APP
+  # IOS IPA
   # ============================================
   build-ios:
     name: Build iOS IPA
@@ -286,20 +354,27 @@ jobs:
           fi
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          brew install xcodegen
 
       - name: Generate Xcode project
-        run: xcodegen generate
+        run: |
+          xcodegen generate
 
       - name: Verify generated project
         run: |
           set -e
+
           test -d EllieDanceStorage.xcodeproj
-          xcodebuild -list -project EllieDanceStorage.xcodeproj
+
+          xcodebuild \
+            -list \
+            -project EllieDanceStorage.xcodeproj
 
       - name: Build iOS app
         run: |
           set -o pipefail
+
           mkdir -p build
 
           if ! xcodebuild \
@@ -320,6 +395,7 @@ jobs:
               build/build.log | sort -u | head -80 || true
 
             tail -100 build/build.log
+
             exit 1
           fi
 
@@ -333,17 +409,24 @@ jobs:
 
           if [ ! -d "$APP_PATH" ]; then
             echo "::error::iOS application was not generated."
-            find build/DerivedData/Build/Products -maxdepth 5 -print
+
+            find build/DerivedData/Build/Products \
+              -maxdepth 5 -print
+
             exit 1
           fi
 
           mkdir -p build/ipa/Payload
+
           cp -R "$APP_PATH" build/ipa/Payload/
 
           cd build/ipa
-          zip -qry Ellie-Dance-Storage.ipa Payload
+
+          /usr/bin/zip -qry Ellie-Dance-Storage.ipa Payload
 
           test -s Ellie-Dance-Storage.ipa
+
+          ls -lh Ellie-Dance-Storage.ipa
 
       - name: Upload iOS IPA
         uses: actions/upload-artifact@v4
@@ -353,10 +436,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Print iOS diagnostics
-        if: failure()
-        run: |
-          tail -150 build/build.log 2>/dev/null || true
+      - name: Upload iOS diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ellie-iOS-Build-Diagnostics
+          path: source/ios/build/build.log
+          if-no-files-found: ignore
+          retention-days: 7
 
   # ============================================
   # PUBLISH DOWNLOADS TO MAIN REPOSITORY
@@ -433,7 +520,7 @@ jobs:
               "$GITHUB_RUN_NUMBER" \
               > public/ios-version.json
           else
-            echo "::warning::IPA is larger than 25 MB."
+            echo "::warning::IPA exceeds the website asset size limit."
           fi
 
           git config user.name "github-actions[bot]"
@@ -454,7 +541,7 @@ jobs:
           fi
 
   # ============================================
-  # CREATE RELEASE IN BUILD REPOSITORY
+  # CREATE GITHUB RELEASE
   # ============================================
   publish-release:
     name: Publish GitHub Release
