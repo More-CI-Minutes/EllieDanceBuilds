@@ -18,6 +18,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+
   # ==========================================
   # ANDROID / FIRE TV
   # ==========================================
@@ -99,16 +100,15 @@ jobs:
 
           echo "Android project verified."
 
-      # Restore the persistent key if GitHub has it cached.
+      # Restore the signing key from the Actions cache.
       - name: Restore signing key
-        id: signing-cache
         uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
           key: ellie-dance-storage-signing-key-v2
           save-always: true
 
-      # Generate a key automatically if no cached key exists.
+      # Generate a key automatically if none exists.
       - name: Configure signing key
         shell: bash
         run: |
@@ -120,7 +120,7 @@ jobs:
 
           if [ ! -s "$KEYSTORE" ]; then
             echo "No cached signing key found."
-            echo "Generating a new Ellie signing key..."
+            echo "Generating a new signing key..."
 
             keytool -genkeypair -v \
               -keystore "$KEYSTORE" \
@@ -132,7 +132,7 @@ jobs:
               -validity 10000 \
               -dname "CN=Ellie Dance Storage,O=AitherNexus,C=US"
           else
-            echo "Restored existing Ellie signing key."
+            echo "Restored existing signing key."
           fi
 
           keytool -list \
@@ -414,7 +414,7 @@ jobs:
           retention-days: 7
 
   # ==========================================
-  # PUBLISH WEBSITE DOWNLOADS
+  # PUBLISH FIRE TV APK
   # ==========================================
   publish-downloads:
     name: Publish Website Downloads
@@ -423,6 +423,31 @@ jobs:
     if: needs.build-android.result == 'success'
 
     steps:
+      - name: Download Fire TV APK
+        uses: actions/download-artifact@v4
+        with:
+          name: Ellie-Fire-TV-APK
+          path: downloads/apk
+
+      # Store the large APK as a release asset.
+      # Never commit the APK into the source repository.
+      - name: Publish Fire TV APK release
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ github.token }}
+          tag_name: firetv-v${{ needs.build-android.outputs.version_name }}
+          name: Ellie Dance Storage Fire TV ${{ needs.build-android.outputs.version_name }}
+          target_commitish: ${{ github.sha }}
+          body: |
+            Automated Ellie Dance Storage Fire TV build.
+
+            Download the APK from the release assets.
+          files: |
+            downloads/apk/Ellie-Dance-Storage-Fire-TV.apk
+          draft: false
+          prerelease: false
+          make_latest: false
+
       - name: Checkout main repository
         uses: actions/checkout@v5
         with:
@@ -432,13 +457,7 @@ jobs:
           path: source
           fetch-depth: 0
 
-      - name: Download Fire TV APK
-        uses: actions/download-artifact@v4
-        with:
-          name: Ellie-Fire-TV-APK
-          path: downloads/apk
-
-      - name: Publish Fire TV download
+      - name: Publish Fire TV download link
         shell: bash
         env:
           ANDROID_VERSION: ${{ needs.build-android.outputs.version_name }}
@@ -453,29 +472,47 @@ jobs:
 
           mkdir -p public
 
-          cp ../downloads/apk/Ellie-Dance-Storage-Fire-TV.apk \
-            public/firetv.apk
+          DOWNLOAD_URL="https://github.com/More-CI-Minutes/EllieDanceBuilds/releases/download/firetv-v${ANDROID_VERSION}/Ellie-Dance-Storage-Fire-TV.apk"
 
-          printf '{ "version": "%s", "versionCode": %s }\n' \
+          # Update Cloudflare Pages redirects.
+          touch public/_redirects
+
+          grep -vE '^/firetv\.apk[[:space:]]' \
+            public/_redirects > public/_redirects.tmp || true
+
+          printf '/firetv.apk %s 302\n' \
+            "$DOWNLOAD_URL" >> public/_redirects.tmp
+
+          mv public/_redirects.tmp public/_redirects
+
+          # Remove any old tracked APK.
+          rm -f public/firetv.apk
+
+          # Update the website version information.
+          printf '{ "version": "%s", "versionCode": %s, "downloadUrl": "%s" }\n' \
             "$ANDROID_VERSION" \
             "$ANDROID_VERSION_CODE" \
+            "$DOWNLOAD_URL" \
             > public/update-version.json
 
           git config user.name "github-actions[bot]"
           git config user.email \
             "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add public/firetv.apk public/update-version.json
+          git add -A -- \
+            public/firetv.apk \
+            public/_redirects \
+            public/update-version.json
 
           if ! git diff --cached --quiet; then
-            git commit -m "Publish Ellie Fire TV APK [skip ci]"
+            git commit -m "Publish Ellie Fire TV download link [skip ci]"
             git push origin HEAD:main
           else
-            echo "No changes to publish."
+            echo "No website changes to publish."
           fi
 
   # ==========================================
-  # CREATE RELEASE
+  # CREATE COMPLETE RELEASE
   # ==========================================
   publish-release:
     name: Publish GitHub Release
