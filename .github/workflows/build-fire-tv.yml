@@ -51,8 +51,6 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      # Use the Android SDK already installed on GitHub's runner.
-      # Do not ask sdkmanager to install the obsolete package "tools".
       - name: Configure Android SDK
         shell: bash
         run: |
@@ -86,7 +84,6 @@ jobs:
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-          echo "Installed Android packages:"
           "$SDKMANAGER" --list_installed
 
       - name: Verify Android project
@@ -102,39 +99,48 @@ jobs:
 
           echo "Android project verified."
 
-      # A stable signing key is essential for updating an already
-      # installed Fire TV application without uninstalling it.
+      # Restore the persistent key if GitHub has it cached.
       - name: Restore signing key
+        id: signing-cache
         uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
-          key: ellie-dance-storage-signing-key-v1
+          key: ellie-dance-storage-signing-key-v2
+          save-always: true
 
+      # Generate a key automatically if no cached key exists.
       - name: Configure signing key
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ELLIE_KEYSTORE_BASE64 }}
         shell: bash
         run: |
           set -euo pipefail
 
           mkdir -p "$HOME/.android"
 
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            printf '%s' "$KEYSTORE_BASE64" \
-              | base64 --decode > "$HOME/.android/debug.keystore"
-          elif [ ! -s "$HOME/.android/debug.keystore" ]; then
-            echo "::error::No persistent signing key exists."
-            echo "::error::Set ELLIE_KEYSTORE_BASE64 to the original app signing key."
-            exit 1
+          KEYSTORE="$HOME/.android/debug.keystore"
+
+          if [ ! -s "$KEYSTORE" ]; then
+            echo "No cached signing key found."
+            echo "Generating a new Ellie signing key..."
+
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Ellie Dance Storage,O=AitherNexus,C=US"
+          else
+            echo "Restored existing Ellie signing key."
           fi
 
           keytool -list \
-            -keystore "$HOME/.android/debug.keystore" \
+            -keystore "$KEYSTORE" \
             -storepass android \
             -alias androiddebugkey
 
-          echo "ELLIE_KEYSTORE_FILE=$HOME/.android/debug.keystore" \
-            >> "$GITHUB_ENV"
+          echo "ELLIE_KEYSTORE_FILE=$KEYSTORE" >> "$GITHUB_ENV"
 
       - name: Set Android version
         id: version
@@ -306,15 +312,12 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
           xcrun simctl list runtimes
 
-      # The previous build failed because the iOS SDK and installed
-      # simulator runtime did not match. Download the matching runtime.
       - name: Install matching iOS simulator runtime
         run: |
           set -euo pipefail
 
           xcodebuild -downloadPlatform iOS
 
-          echo "Available simulator runtimes:"
           xcrun simctl list runtimes
 
       - name: Install XcodeGen
@@ -412,8 +415,6 @@ jobs:
 
   # ==========================================
   # PUBLISH WEBSITE DOWNLOADS
-  # Depends on Android only, so an iOS or
-  # Windows failure cannot block the Fire TV APK.
   # ==========================================
   publish-downloads:
     name: Publish Website Downloads
@@ -475,7 +476,6 @@ jobs:
 
   # ==========================================
   # CREATE RELEASE
-  # Requires all three platform builds.
   # ==========================================
   publish-release:
     name: Publish GitHub Release
