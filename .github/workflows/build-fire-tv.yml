@@ -1,8 +1,5 @@
 
-name: Build Ellie Dance Storage Fire TV APK
-
-permissions:
-  contents: write
+name: Build and publish Fire TV APK
 
 on:
   workflow_dispatch:
@@ -10,151 +7,177 @@ on:
     branches:
       - main
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ellie-dance-storage-build
+  group: ellie-fire-tv-build
   cancel-in-progress: false
 
 jobs:
-  build-android:
+  build:
     name: Build and publish Fire TV APK
     runs-on: ubuntu-latest
+    timeout-minutes: 60
 
     steps:
+      # Download the actual Ellie Dance Storage source repository.
       - name: Checkout Ellie Dance Storage
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
         with:
           repository: AitherNexus/EllieDanceStoreage
-          ref: main
           token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          ref: main
+          fetch-depth: 0
           persist-credentials: true
 
-      - name: Set up Java
-        uses: actions/setup-java@v5
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
+        uses: android-actions/setup-android@v3
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
 
-      - name: Restore persistent app signing key
+      # Preserve the Android debug signing key between builds.
+      # This is important because Android requires updates to use
+      # the same signing certificate as the installed application.
+      - name: Restore Android signing key
         uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
-          key: ellie-dance-storage-debug-signing-v1
+          key: ellie-fire-tv-signing-key-v1
+          restore-keys: |
+            ellie-fire-tv-signing-key-
 
-      - name: Ensure app signing key exists
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ELLIE_KEYSTORE_BASE64 }}
+      - name: Configure Android signing key
         run: |
-          mkdir -p ~/.android
+          mkdir -p "$HOME/.android"
 
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            printf '%s' "$KEYSTORE_BASE64" | base64 -d > ~/.android/debug.keystore
-          elif [ ! -f ~/.android/debug.keystore ]; then
-            keytool -genkeypair -v \
-              -keystore ~/.android/debug.keystore \
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair \
+              -v \
+              -keystore "$HOME/.android/debug.keystore" \
               -storepass android \
-              -keypass android \
               -alias androiddebugkey \
+              -keypass android \
               -keyalg RSA \
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-          echo "ELLIE_KEYSTORE_FILE=$HOME/.android/debug.keystore" >> "$GITHUB_ENV"
-
-      - name: Set increasing Android version
+      # Give every build a higher versionCode so Android accepts
+      # it as an update instead of rejecting it as a downgrade.
+      - name: Set APK version
+        id: version
+        shell: bash
         run: |
           VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
           VERSION_NAME="1.2.${VERSION_CODE}"
 
-          sed -i "s/versionCode [0-9][0-9]*/versionCode ${VERSION_CODE}/" app/build.gradle
-          sed -i "s/versionName '[^']*'/versionName '${VERSION_NAME}'/" app/build.gradle
+          sed -i -E \
+            "s/versionCode[[:space:]]+[0-9]+/versionCode ${VERSION_CODE}/" \
+            app/build.gradle
 
-          echo "ELLIE_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
-          echo "ELLIE_VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+          sed -i -E \
+            "s/versionName[[:space:]]+['\"][^'\"]+['\"]/versionName '${VERSION_NAME}'/" \
+            app/build.gradle
+
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
 
           echo "Building version ${VERSION_NAME}"
-          echo "Android version code: ${VERSION_CODE}"
+          echo "Android versionCode: ${VERSION_CODE}"
+
+      - name: Make Gradle executable
+        run: chmod +x ./gradlew
 
       - name: Build Fire TV APK
-        run: gradle --no-daemon :app:assembleDebug
+        run: |
+          ./gradlew --no-daemon --stacktrace :app:assembleDebug
 
       - name: Verify APK
         run: |
           APK="app/build/outputs/apk/debug/app-debug.apk"
 
           if [ ! -f "$APK" ]; then
-            echo "::error::The Fire TV APK was not generated."
-            find app/build/outputs -type f || true
+            echo "ERROR: APK was not created."
             exit 1
           fi
 
-          mkdir -p output
-          cp "$APK" output/Ellie-Dance-Storage-Fire-TV.apk
-          ls -lh output/
+          mkdir -p "$RUNNER_TEMP/ellie-output"
+          cp "$APK" "$RUNNER_TEMP/ellie-output/Ellie-Dance-Storage-Fire-TV.apk"
 
+          ls -lh "$RUNNER_TEMP/ellie-output/Ellie-Dance-Storage-Fire-TV.apk"
+
+      # Publish the APK to Cloudflare Pages' public directory.
+      # Resetting the repository first removes the temporary Gradle
+      # version modification and avoids the previous exit code 128.
       - name: Publish APK to main repository website
         env:
-          VERSION_CODE: ${{ env.ELLIE_VERSION_CODE }}
-          VERSION_NAME: ${{ env.ELLIE_VERSION_NAME }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        shell: bash
         run: |
-          # Restore the source Gradle file; the version is embedded in the APK.
+          set -e
+
+          echo "Restoring the original Gradle file..."
           git checkout -- app/build.gradle
 
-          git pull --rebase origin main
+          echo "Getting the latest main branch..."
+          git fetch origin main
+          git reset --hard origin/main
 
-          mkdir -p public
-          cp output/Ellie-Dance-Storage-Fire-TV.apk public/firetv.apk
+          echo "Copying the new Fire TV APK..."
+          cp "$RUNNER_TEMP/ellie-output/Ellie-Dance-Storage-Fire-TV.apk" public/firetv.apk
 
+          echo "Updating the version manifest..."
           printf '{ "version": "%s", "versionCode": %s }\n' \
-            "$VERSION_NAME" "$VERSION_CODE" \
-            > public/update-version.json
+            "$VERSION_NAME" "$VERSION_CODE" > public/update-version.json
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           git add public/firetv.apk public/update-version.json
 
-          if ! git diff --cached --quiet; then
-            git commit -m "Publish Fire TV update ${VERSION_NAME} [skip ci]"
-            git push origin HEAD:main
+          if git diff --cached --quiet; then
+            echo "No website files changed."
           else
-            echo "No website update changes."
+            git commit -m "Publish Fire TV APK ${VERSION_NAME} [skip ci]"
+            git push origin HEAD:main
           fi
 
-      - name: Upload APK Artifact
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Ellie-Dance-Storage-Fire-TV-APK
-          path: output/Ellie-Dance-Storage-Fire-TV.apk
+          name: Ellie-Dance-Storage-Fire-TV
+          path: ${{ runner.temp }}/ellie-output/Ellie-Dance-Storage-Fire-TV.apk
           if-no-files-found: error
           retention-days: 30
 
-      - name: Create GitHub Release in Main Repository
+      # Publish a downloadable release in the source repository.
+      - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
           repository: AitherNexus/EllieDanceStoreage
           token: ${{ secrets.SOURCE_REPO_TOKEN }}
           tag_name: fire-tv-build-${{ github.run_id }}
-          target_commitish: main
           name: Ellie Dance Storage Fire TV Build ${{ github.run_number }}
           body: |
             Automated Ellie Dance Storage Fire TV build.
 
-            App version: ${{ env.ELLIE_VERSION_NAME }}
-            Android version code: ${{ env.ELLIE_VERSION_CODE }}
+            Version: ${{ steps.version.outputs.version_name }}
+            Android versionCode: ${{ steps.version.outputs.version_code }}
 
-            The APK is also published to the official website updater.
-          files: output/Ellie-Dance-Storage-Fire-TV.apk
-          generate_release_notes: false
+            The APK is also published at:
+            https://elliedancestoreage.pages.dev/firetv.apk
+          files: ${{ runner.temp }}/ellie-output/Ellie-Dance-Storage-Fire-TV.apk
           fail_on_unmatched_files: true
+          make_latest: true
+          draft: false
+          prerelease: false
