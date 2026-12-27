@@ -430,7 +430,7 @@ jobs:
       - name: Publish Fire TV APK release
         uses: softprops/action-gh-release@v2
         with:
-          token: ${{ github.token }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
           tag_name: firetv-v${{ needs.build-android.outputs.version_name }}
           name: Ellie Dance Storage Fire TV ${{ needs.build-android.outputs.version_name }}
           target_commitish: ${{ github.sha }}
@@ -543,7 +543,7 @@ jobs:
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          token: ${{ github.token }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
           tag_name: v1.0.${{ github.run_number }}
           name: Ellie Dance Storage 1.0.${{ github.run_number }}
           target_commitish: ${{ github.sha }}
