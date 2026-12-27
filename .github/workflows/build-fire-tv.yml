@@ -1,0 +1,60 @@
+
+name: Build Ellie Dance Storage - Fire TV APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Fire TV APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download Ellie Dance Storage source
+        uses: actions/checkout@v4
+        with:
+          repository: AitherNexus/EllieDanceStoreage
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: source
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Fire TV APK
+        working-directory: source
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug
+
+      - name: Prepare APK
+        run: |
+          mkdir -p output
+          cp source/app/build/outputs/apk/debug/app-debug.apk \
+            output/Ellie-Dance-Storage-Fire-TV.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ellie-Dance-Storage-Fire-TV
+          path: output/Ellie-Dance-Storage-Fire-TV.apk
+          retention-days: 30
