@@ -2,7 +2,7 @@
 name: Build Ellie Dance Storage Fire TV APK
 
 permissions:
-  contents: read
+  contents: write
 
 on:
   workflow_dispatch:
@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   build-android:
-    name: Build Fire TV APK
+    name: Build and publish Fire TV APK
     runs-on: ubuntu-latest
 
     steps:
@@ -26,7 +26,7 @@ jobs:
           repository: AitherNexus/EllieDanceStoreage
           ref: main
           token: ${{ secrets.SOURCE_REPO_TOKEN }}
-          persist-credentials: false
+          persist-credentials: true
 
       - name: Set up Java
         uses: actions/setup-java@v5
@@ -70,6 +70,22 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+          echo "ELLIE_KEYSTORE_FILE=$HOME/.android/debug.keystore" >> "$GITHUB_ENV"
+
+      - name: Set increasing Android version
+        run: |
+          VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
+          VERSION_NAME="1.2.${VERSION_CODE}"
+
+          sed -i "s/versionCode [0-9][0-9]*/versionCode ${VERSION_CODE}/" app/build.gradle
+          sed -i "s/versionName '[^']*'/versionName '${VERSION_NAME}'/" app/build.gradle
+
+          echo "ELLIE_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "ELLIE_VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+
+          echo "Building version ${VERSION_NAME}"
+          echo "Android version code: ${VERSION_CODE}"
+
       - name: Build Fire TV APK
         run: gradle --no-daemon :app:assembleDebug
 
@@ -85,9 +101,36 @@ jobs:
 
           mkdir -p output
           cp "$APK" output/Ellie-Dance-Storage-Fire-TV.apk
-
-          echo "APK successfully generated:"
           ls -lh output/
+
+      - name: Publish APK to main repository website
+        env:
+          VERSION_CODE: ${{ env.ELLIE_VERSION_CODE }}
+          VERSION_NAME: ${{ env.ELLIE_VERSION_NAME }}
+        run: |
+          # Restore the source Gradle file; the version is embedded in the APK.
+          git checkout -- app/build.gradle
+
+          git pull --rebase origin main
+
+          mkdir -p public
+          cp output/Ellie-Dance-Storage-Fire-TV.apk public/firetv.apk
+
+          printf '{ "version": "%s", "versionCode": %s }\n' \
+            "$VERSION_NAME" "$VERSION_CODE" \
+            > public/update-version.json
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add public/firetv.apk public/update-version.json
+
+          if ! git diff --cached --quiet; then
+            git commit -m "Publish Fire TV update ${VERSION_NAME} [skip ci]"
+            git push origin HEAD:main
+          else
+            echo "No website update changes."
+          fi
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -108,9 +151,10 @@ jobs:
           body: |
             Automated Ellie Dance Storage Fire TV build.
 
-            Built from the main repository.
+            App version: ${{ env.ELLIE_VERSION_NAME }}
+            Android version code: ${{ env.ELLIE_VERSION_CODE }}
 
-            Download the APK below and install it on your Fire TV.
+            The APK is also published to the official website updater.
           files: output/Ellie-Dance-Storage-Fire-TV.apk
-          generate_release_notes: true
+          generate_release_notes: false
           fail_on_unmatched_files: true
