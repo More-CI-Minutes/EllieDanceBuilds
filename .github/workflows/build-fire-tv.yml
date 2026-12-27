@@ -1,5 +1,8 @@
 
-name: Build Ellie Dance Storage - Fire TV APK
+name: Build Ellie Dance Storage Fire TV APK
+
+permissions:
+  contents: read
 
 on:
   workflow_dispatch:
@@ -7,45 +10,24 @@ on:
     branches:
       - main
 
-permissions:
-  contents: read
-
 concurrency:
-  group: ellie-fire-tv-build
-  cancel-in-progress: true
+  group: ellie-dance-storage-build
+  cancel-in-progress: false
 
 jobs:
-  build:
+  build-android:
     name: Build Fire TV APK
     runs-on: ubuntu-latest
-    timeout-minutes: 60
 
     steps:
-      - name: Download Ellie Dance Storage source
-        uses: actions/checkout@v6
+      # Download the ORIGINAL Ellie Dance Storage source.
+      - name: Checkout Ellie Dance Storage
+        uses: actions/checkout@v5
         with:
           repository: AitherNexus/EllieDanceStoreage
           ref: main
           token: ${{ secrets.SOURCE_REPO_TOKEN }}
-          path: source
           persist-credentials: false
-
-      - name: Check Android project
-        working-directory: source
-        run: |
-          echo "Checking Android project..."
-
-          if [ ! -f settings.gradle ] && [ ! -f settings.gradle.kts ]; then
-            echo "::error::No Gradle settings file found."
-            exit 1
-          fi
-
-          if [ ! -f app/build.gradle ] && [ ! -f app/build.gradle.kts ]; then
-            echo "::error::app/build.gradle is missing."
-            exit 1
-          fi
-
-          echo "Android project files found."
 
       - name: Set up Java
         uses: actions/setup-java@v5
@@ -56,46 +38,70 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: |
-            platform-tools
-            platforms;android-35
-            build-tools;35.0.0
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
-      - name: Install Gradle
-        uses: gradle/actions/setup-gradle@v6
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: '8.7'
 
-      - name: Check Gradle installation
-        run: gradle --version
+      # Preserve the signing key so future APKs can update existing installations.
+      - name: Restore persistent app signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: ellie-dance-storage-debug-signing-v1
 
+      - name: Ensure app signing key exists
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ELLIE_KEYSTORE_BASE64 }}
+        run: |
+          mkdir -p ~/.android
+
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > ~/.android/debug.keystore
+          elif [ ! -f ~/.android/debug.keystore ]; then
+            echo "::warning::A new signing key is being created."
+            keytool -genkeypair -v \
+              -keystore ~/.android/debug.keystore \
+              -storepass android \
+              -keypass android \
+              -alias androiddebugkey \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          echo "ELLIE_KEYSTORE_FILE=$HOME/.android/debug.keystore" >> "$GITHUB_ENV"
+
+      - name: Set Android app version
+        run: |
+          sed -i "s/versionCode [0-9][0-9]*/versionCode ${{ github.run_number }}/" app/build.gradle
+          sed -i "s/versionName '[^']*'/versionName '1.2.${{ github.run_number }}'/" app/build.gradle
+
+      # Uses the official project's Gradle build command.
       - name: Build Fire TV APK
-        working-directory: source
+        run: gradle --no-daemon :app:assembleDebug
+
+      - name: Verify APK
         run: |
-          gradle --no-daemon --stacktrace :app:assembleDebug
+          APK="app/build/outputs/apk/debug/app-debug.apk"
 
-      - name: Find and prepare APK
-        run: |
-          mkdir -p output
-
-          APK=$(find source/app/build/outputs/apk \
-            -type f -name "*.apk" | head -n 1)
-
-          if [ -z "$APK" ]; then
-            echo "::error::No APK was generated."
-            find source/app/build/outputs -type f || true
+          if [ ! -f "$APK" ]; then
+            echo "::error::The Fire TV APK was not generated."
+            find app/build/outputs -type f || true
             exit 1
           fi
 
+          mkdir -p output
           cp "$APK" output/Ellie-Dance-Storage-Fire-TV.apk
-
-          echo "APK ready:"
           ls -lh output/
 
       - name: Upload Fire TV APK
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v4
         with:
-          name: Ellie-Dance-Storage-Fire-TV
+          name: Ellie-Dance-Storage-Fire-TV-APK
           path: output/Ellie-Dance-Storage-Fire-TV.apk
           if-no-files-found: error
           retention-days: 30
