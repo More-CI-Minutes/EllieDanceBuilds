@@ -301,7 +301,6 @@ jobs:
         with:
           xcode-version: '26.0'
 
-      # Check the installed SDK without downloading simulator runtimes.
       - name: Verify iOS build tools
         run: |
           set -euo pipefail
@@ -312,27 +311,43 @@ jobs:
           echo "Checking iPhoneOS SDK..."
           xcrun --sdk iphoneos --show-sdk-version
 
-          echo "Checking available simulator runtimes (optional)..."
+          echo "Checking available simulator runtimes..."
           xcrun simctl list runtimes || true
 
           echo "iOS device build tools are ready."
 
-      # No simulator runtime download is needed for an iPhone IPA build.
-      - name: Skip unnecessary simulator runtime installation
+      # Simulator runtime is unnecessary for an iPhone IPA build.
+      - name: Skip simulator runtime installation
         run: |
           set -euo pipefail
 
-          echo "This workflow builds an iPhoneOS IPA."
-          echo "It does not run simulator tests."
-          echo "The iPhoneOS SDK is sufficient."
-          echo "Skipping xcodebuild -downloadPlatform iOS."
+          echo "Building for physical iOS devices."
+          echo "Skipping simulator runtime download."
 
+      # Faster Homebrew installation:
+      # - Skip automatic Homebrew update.
+      # - Skip automatic cleanup.
+      # - Check whether XcodeGen is already installed.
       - name: Install XcodeGen
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+          HOMEBREW_NO_ENV_HINTS: '1'
         run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+          set -euo pipefail
+
+          if command -v xcodegen >/dev/null 2>&1; then
+            echo "XcodeGen is already installed."
+            xcodegen --version
+            exit 0
           fi
 
+          echo "Installing XcodeGen without Homebrew auto-update..."
+
+          brew install --quiet xcodegen
+
+          echo "Installed XcodeGen:"
           xcodegen --version
 
       - name: Generate Xcode project
@@ -340,7 +355,9 @@ jobs:
           set -euo pipefail
 
           test -f project.yml
+
           xcodegen generate
+
           test -d EllieDanceStorage.xcodeproj
 
       - name: Verify Xcode project
@@ -377,8 +394,15 @@ jobs:
 
           if [ "$RESULT" -ne 0 ]; then
             echo "::error::iOS build failed."
-            grep -E 'error:|BUILD FAILED' \
-              build/build.log | sort -u | head -100 || true
+
+            echo "========== BUILD ERRORS =========="
+
+            grep -n -E \
+              'error:|warning:|BUILD FAILED|SwiftCompile|CompileAssetCatalog' \
+              build/build.log | tail -150 || true
+
+            echo "========== END BUILD ERRORS =========="
+
             exit "$RESULT"
           fi
 
@@ -398,9 +422,11 @@ jobs:
           cp -R "$APP" build/ipa/Payload/
 
           cd build/ipa
+
           /usr/bin/zip -qry Ellie-Dance-Storage.ipa Payload
 
           test -s Ellie-Dance-Storage.ipa
+
           ls -lh Ellie-Dance-Storage.ipa
 
       - name: Upload iOS IPA
@@ -489,7 +515,7 @@ jobs:
 
           mv public/_redirects.tmp public/_redirects
 
-          # The APK is hosted in the GitHub Release.
+          # APK is hosted in the GitHub Release.
           rm -f public/firetv.apk
 
           printf '{ "version": "%s", "versionCode": %s, "downloadUrl": "%s" }\n' \
