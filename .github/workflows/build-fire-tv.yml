@@ -117,8 +117,6 @@ jobs:
           KEYSTORE="$HOME/.android/debug.keystore"
 
           if [ ! -s "$KEYSTORE" ]; then
-            echo "Generating signing key..."
-
             keytool -genkeypair -v \
               -keystore "$KEYSTORE" \
               -storepass android \
@@ -128,8 +126,6 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Ellie Dance Storage,O=AitherNexus,C=US"
-          else
-            echo "Restored existing signing key."
           fi
 
           keytool -list \
@@ -279,7 +275,7 @@ jobs:
   # ==========================================
   build-ios:
     name: Build iOS IPA
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 75
 
     defaults:
@@ -299,7 +295,7 @@ jobs:
       - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: '26.0'
+          xcode-version: '26.6'
 
       - name: Verify iOS build tools
         run: |
@@ -309,25 +305,28 @@ jobs:
           xcodebuild -version
 
           echo "Checking iPhoneOS SDK..."
-          xcrun --sdk iphoneos --show-sdk-version
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+          SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
 
-          echo "Checking available simulator runtimes..."
+          test -d "$SDK_PATH"
+
+          echo "iPhoneOS SDK: $SDK_VERSION"
+          echo "SDK path: $SDK_PATH"
+
+          echo "Available SDKs:"
+          xcodebuild -showsdks
+
+          echo "Checking simulator runtimes without downloading..."
           xcrun simctl list runtimes || true
 
-          echo "iOS device build tools are ready."
-
-      # Simulator runtime is unnecessary for an iPhone IPA build.
+      # No simulator runtime is required for a device IPA build.
       - name: Skip simulator runtime installation
         run: |
           set -euo pipefail
 
-          echo "Building for physical iOS devices."
-          echo "Skipping simulator runtime download."
+          echo "Building for generic iOS device."
+          echo "No simulator runtime download will be performed."
 
-      # Faster Homebrew installation:
-      # - Skip automatic Homebrew update.
-      # - Skip automatic cleanup.
-      # - Check whether XcodeGen is already installed.
       - name: Install XcodeGen
         shell: bash
         env:
@@ -343,11 +342,15 @@ jobs:
             exit 0
           fi
 
-          echo "Installing XcodeGen without Homebrew auto-update..."
+          echo "Installing XcodeGen..."
 
-          brew install --quiet xcodegen
+          if brew info --json=v2 xcodegen | grep -q '"bottle"'; then
+            brew install --force-bottle --quiet xcodegen
+          else
+            echo "No compatible bottle detected; using standard installation."
+            brew install --quiet xcodegen
+          fi
 
-          echo "Installed XcodeGen:"
           xcodegen --version
 
       - name: Generate Xcode project
