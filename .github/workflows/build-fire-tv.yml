@@ -100,9 +100,6 @@ jobs:
 
           echo "Android project verified."
 
-      # ======================================
-      # PERMANENT ANDROID SIGNING
-      # ======================================
       - name: Configure permanent Android signing key
         shell: bash
         env:
@@ -145,11 +142,8 @@ jobs:
             echo "ELLIE_KEY_PASSWORD=$ELLIE_KEY_PASSWORD"
           } >> "$GITHUB_ENV"
 
-          echo "Permanent Android signing key loaded and verified."
+          echo "Permanent Android signing key verified."
 
-      # ======================================
-      # VERSION
-      # ======================================
       - name: Set Android version
         id: version
         working-directory: source
@@ -173,9 +167,6 @@ jobs:
 
           grep -E 'versionCode|versionName' app/build.gradle
 
-      # ======================================
-      # BUILD APK
-      # ======================================
       - name: Build Fire TV APK
         working-directory: source
         shell: bash
@@ -308,7 +299,7 @@ jobs:
   # ==========================================
   build-ios:
     name: Build iOS IPA
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 75
 
     defaults:
@@ -324,42 +315,64 @@ jobs:
           ref: main
           token: ${{ secrets.SOURCE_REPO_TOKEN }}
           path: source
+          fetch-depth: 1
 
-      - name: Select Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: '26.6'
-
-      - name: Verify iOS build tools
+      - name: Select Xcode 26.6 or 26.3
+        id: xcode
+        shell: bash
         run: |
           set -euo pipefail
 
-          echo "Checking Xcode..."
-          xcodebuild -version
+          VERSION=""
 
-          echo "Checking iPhoneOS SDK..."
+          for candidate in \
+            /Applications/Xcode_26.6.app \
+            /Applications/Xcode_26.3.app; do
+
+            if [ -x "$candidate/Contents/Developer/usr/bin/xcodebuild" ]; then
+              sudo xcode-select --switch "$candidate/Contents/Developer"
+
+              VERSION="$(xcodebuild -version | awk '/^Xcode / {print $2; exit}')"
+
+              echo "Selected Xcode $VERSION"
+              echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+              break
+            fi
+          done
+
+          if [ -z "$VERSION" ]; then
+            ACTIVE="$(xcodebuild -version 2>/dev/null | awk '/^Xcode / {print $2; exit}' || true)"
+
+            case "$ACTIVE" in
+              26.3*|26.6*)
+                VERSION="$ACTIVE"
+                echo "Using Xcode $VERSION"
+                echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+                ;;
+              *)
+                echo "::error::Neither Xcode 26.3 nor 26.6 is installed."
+                find /Applications -maxdepth 2 -name 'Xcode*.app' -print || true
+                exit 1
+                ;;
+            esac
+          fi
+
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Verify iOS SDK
+        run: |
+          set -euo pipefail
+
           SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
           SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
 
           test -d "$SDK_PATH"
 
-          echo "iPhoneOS SDK: $SDK_VERSION"
+          echo "Using iOS SDK $SDK_VERSION"
           echo "SDK path: $SDK_PATH"
 
-          echo "Available SDKs:"
-          xcodebuild -showsdks
-
-          echo "Checking simulator runtimes without downloading..."
-          xcrun simctl list runtimes || true
-
-      - name: Skip simulator runtime installation
-        run: |
-          set -euo pipefail
-
-          echo "Building for generic iOS device."
-          echo "No simulator runtime download will be performed."
-
-      - name: Install XcodeGen
+      - name: Install XcodeGen if needed
         shell: bash
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -368,18 +381,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          if command -v xcodegen >/dev/null 2>&1; then
-            echo "XcodeGen is already installed."
-            xcodegen --version
-            exit 0
-          fi
-
-          echo "Installing XcodeGen..."
-
-          if brew info --json=v2 xcodegen | grep -q '"bottle"'; then
-            brew install --force-bottle --quiet xcodegen
-          else
-            echo "No compatible bottle detected; using standard installation."
+          if ! command -v xcodegen >/dev/null 2>&1; then
             brew install --quiet xcodegen
           fi
 
@@ -395,14 +397,6 @@ jobs:
 
           test -d EllieDanceStorage.xcodeproj
 
-      - name: Verify Xcode project
-        run: |
-          set -euo pipefail
-
-          xcodebuild \
-            -list \
-            -project EllieDanceStorage.xcodeproj
-
       - name: Build iOS application
         run: |
           set -euo pipefail
@@ -412,6 +406,7 @@ jobs:
           set +e
 
           xcodebuild \
+            -quiet \
             -project EllieDanceStorage.xcodeproj \
             -scheme EllieDanceStorage \
             -configuration Release \
@@ -429,15 +424,7 @@ jobs:
 
           if [ "$RESULT" -ne 0 ]; then
             echo "::error::iOS build failed."
-
-            echo "========== BUILD ERRORS =========="
-
-            grep -n -E \
-              'error:|warning:|BUILD FAILED|SwiftCompile|CompileAssetCatalog' \
-              build/build.log | tail -150 || true
-
-            echo "========== END BUILD ERRORS =========="
-
+            grep -n -E 'error:|warning:|BUILD FAILED' build/build.log | tail -150 || true
             exit "$RESULT"
           fi
 
@@ -449,7 +436,7 @@ jobs:
 
           if [ ! -d "$APP" ]; then
             echo "::error::iOS application was not generated."
-            find build/DerivedData/Build/Products -maxdepth 5 -print
+            find build/DerivedData/Build/Products -maxdepth 5 -print || true
             exit 1
           fi
 
