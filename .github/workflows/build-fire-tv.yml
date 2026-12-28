@@ -480,6 +480,8 @@ jobs:
 
           mv public/_redirects.tmp public/_redirects
 
+          # The APK is hosted in the GitHub Release.
+          # Do not commit the APK into the website repository.
           rm -f public/firetv.apk
 
           printf '{ "version": "%s", "versionCode": %s, "downloadUrl": "%s" }\n' \
@@ -492,8 +494,8 @@ jobs:
           git config user.email \
             "41898282+github-actions[bot]@users.noreply.github.com"
 
+          # Only stage files that should exist in the website repository.
           git add -A -- \
-            public/firetv.apk \
             public/_redirects \
             public/update-version.json
 
