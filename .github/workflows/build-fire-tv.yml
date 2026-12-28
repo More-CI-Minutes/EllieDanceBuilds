@@ -100,41 +100,56 @@ jobs:
 
           echo "Android project verified."
 
-      - name: Restore signing key
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: ellie-dance-storage-signing-key-v2
-          save-always: true
-
-      - name: Configure signing key
+      # ======================================
+      # PERMANENT ANDROID SIGNING
+      # ======================================
+      - name: Configure permanent Android signing key
         shell: bash
+        env:
+          ELLIE_KEYSTORE_BASE64: ${{ secrets.ELLIE_KEYSTORE_BASE64 }}
+          ELLIE_KEYSTORE_PASSWORD: ${{ secrets.ELLIE_KEYSTORE_PASSWORD }}
+          ELLIE_KEY_ALIAS: ${{ secrets.ELLIE_KEY_ALIAS }}
+          ELLIE_KEY_PASSWORD: ${{ secrets.ELLIE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          umask 077
 
-          mkdir -p "$HOME/.android"
+          for secret_name in \
+            ELLIE_KEYSTORE_BASE64 \
+            ELLIE_KEYSTORE_PASSWORD \
+            ELLIE_KEY_ALIAS \
+            ELLIE_KEY_PASSWORD; do
 
-          KEYSTORE="$HOME/.android/debug.keystore"
+            if [ -z "${!secret_name:-}" ]; then
+              echo "::error::Required secret $secret_name is missing."
+              exit 1
+            fi
+          done
 
-          if [ ! -s "$KEYSTORE" ]; then
-            keytool -genkeypair -v \
-              -keystore "$KEYSTORE" \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Ellie Dance Storage,O=AitherNexus,C=US"
-          fi
+          KEYSTORE="$RUNNER_TEMP/ellie-dance-storage-release.jks"
+
+          printf '%s' "$ELLIE_KEYSTORE_BASE64" \
+            | base64 --decode > "$KEYSTORE"
+
+          test -s "$KEYSTORE"
 
           keytool -list \
             -keystore "$KEYSTORE" \
-            -storepass android \
-            -alias androiddebugkey
+            -storepass "$ELLIE_KEYSTORE_PASSWORD" \
+            -alias "$ELLIE_KEY_ALIAS" >/dev/null
 
-          echo "ELLIE_KEYSTORE_FILE=$KEYSTORE" >> "$GITHUB_ENV"
+          {
+            echo "ELLIE_KEYSTORE_FILE=$KEYSTORE"
+            echo "ELLIE_KEYSTORE_PASSWORD=$ELLIE_KEYSTORE_PASSWORD"
+            echo "ELLIE_KEY_ALIAS=$ELLIE_KEY_ALIAS"
+            echo "ELLIE_KEY_PASSWORD=$ELLIE_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
 
+          echo "Permanent Android signing key loaded and verified."
+
+      # ======================================
+      # VERSION
+      # ======================================
       - name: Set Android version
         id: version
         working-directory: source
@@ -158,6 +173,9 @@ jobs:
 
           grep -E 'versionCode|versionName' app/build.gradle
 
+      # ======================================
+      # BUILD APK
+      # ======================================
       - name: Build Fire TV APK
         working-directory: source
         shell: bash
@@ -189,6 +207,21 @@ jobs:
             output/android/Ellie-Dance-Storage-Fire-TV.apk
 
           ls -lh output/android/
+
+      - name: Verify APK signature
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK="output/android/Ellie-Dance-Storage-Fire-TV.apk"
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+
+          test -x "$APKSIGNER"
+
+          "$APKSIGNER" verify \
+            --verbose \
+            --print-certs \
+            "$APK"
 
       - name: Upload Fire TV APK
         uses: actions/upload-artifact@v4
@@ -319,7 +352,6 @@ jobs:
           echo "Checking simulator runtimes without downloading..."
           xcrun simctl list runtimes || true
 
-      # No simulator runtime is required for a device IPA build.
       - name: Skip simulator runtime installation
         run: |
           set -euo pipefail
@@ -518,7 +550,6 @@ jobs:
 
           mv public/_redirects.tmp public/_redirects
 
-          # APK is hosted in the GitHub Release.
           rm -f public/firetv.apk
 
           printf '{ "version": "%s", "versionCode": %s, "downloadUrl": "%s" }\n' \
