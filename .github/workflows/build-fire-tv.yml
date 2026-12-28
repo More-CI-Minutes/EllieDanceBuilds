@@ -117,8 +117,7 @@ jobs:
           KEYSTORE="$HOME/.android/debug.keystore"
 
           if [ ! -s "$KEYSTORE" ]; then
-            echo "No cached signing key found."
-            echo "Generating a new signing key..."
+            echo "Generating signing key..."
 
             keytool -genkeypair -v \
               -keystore "$KEYSTORE" \
@@ -302,21 +301,31 @@ jobs:
         with:
           xcode-version: '26.0'
 
-      - name: Verify Xcode
+      # Check the installed SDK without downloading simulator runtimes.
+      - name: Verify iOS build tools
         run: |
           set -euo pipefail
 
+          echo "Checking Xcode..."
           xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
-          xcrun simctl list runtimes
 
-      - name: Install matching iOS simulator runtime
+          echo "Checking iPhoneOS SDK..."
+          xcrun --sdk iphoneos --show-sdk-version
+
+          echo "Checking available simulator runtimes (optional)..."
+          xcrun simctl list runtimes || true
+
+          echo "iOS device build tools are ready."
+
+      # No simulator runtime download is needed for an iPhone IPA build.
+      - name: Skip unnecessary simulator runtime installation
         run: |
           set -euo pipefail
 
-          xcodebuild -downloadPlatform iOS
-
-          xcrun simctl list runtimes
+          echo "This workflow builds an iPhoneOS IPA."
+          echo "It does not run simulator tests."
+          echo "The iPhoneOS SDK is sufficient."
+          echo "Skipping xcodebuild -downloadPlatform iOS."
 
       - name: Install XcodeGen
         run: |
@@ -481,7 +490,6 @@ jobs:
           mv public/_redirects.tmp public/_redirects
 
           # The APK is hosted in the GitHub Release.
-          # Do not commit the APK into the website repository.
           rm -f public/firetv.apk
 
           printf '{ "version": "%s", "versionCode": %s, "downloadUrl": "%s" }\n' \
@@ -494,7 +502,6 @@ jobs:
           git config user.email \
             "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # Only stage files that should exist in the website repository.
           git add -A -- \
             public/_redirects \
             public/update-version.json
