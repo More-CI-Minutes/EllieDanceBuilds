@@ -398,30 +398,20 @@ jobs:
           retention-days: 7
 
   # ==========================================
-  # PUBLISH WEBSITE DOWNLOADS AND JSON
+  # PUBLISH FIRE TV DOWNLOAD AND VERSION JSON
   # ==========================================
   publish-downloads:
-    name: Publish Website Downloads
+    name: Publish Fire TV Website Download
     runs-on: ubuntu-latest
     needs:
       - build-android
-      - build-ios
-    if: >-
-      always() &&
-      needs.build-android.result == 'success'
+    if: needs.build-android.result == 'success'
     steps:
       - name: Download Fire TV APK
         uses: actions/download-artifact@v4
         with:
           name: Ellie-Fire-TV-APK
           path: downloads/apk
-
-      - name: Download iOS IPA
-        if: needs.build-ios.result == 'success'
-        uses: actions/download-artifact@v4
-        with:
-          name: Ellie-iOS-IPA
-          path: downloads/ios
 
       - name: Publish Fire TV APK release
         uses: softprops/action-gh-release@v2
@@ -448,60 +438,52 @@ jobs:
           path: source
           fetch-depth: 0
 
-      - name: Publish platform download links and version JSON
+      - name: Publish Fire TV download links
         shell: bash
         env:
           ANDROID_VERSION: ${{ needs.build-android.outputs.version_name }}
           ANDROID_VERSION_CODE: ${{ needs.build-android.outputs.version_code }}
-          IOS_BUILD_SUCCEEDED: ${{ needs.build-ios.result == 'success' }}
-          IOS_VERSION: 1.0.${{ github.run_number }}
-          IOS_BUILD: ${{ github.run_number }}
         run: |
           set -euo pipefail
           cd source
           git fetch origin main
           git reset --hard origin/main
           mkdir -p public
+
           ANDROID_DOWNLOAD_URL="https://github.com/More-CI-Minutes/EllieDanceBuilds/releases/download/firetv-v${ANDROID_VERSION}/Ellie-Dance-Storage-Fire-TV.apk"
+
           touch public/_redirects
           grep -vE '^/firetv\.apk[[:space:]]' \
             public/_redirects > public/_redirects.tmp || true
           printf '/firetv.apk %s 302\n' \
             "$ANDROID_DOWNLOAD_URL" >> public/_redirects.tmp
           mv public/_redirects.tmp public/_redirects
+
           rm -f public/firetv.apk
+
           printf '{ "version": "%s", "versionCode": %s, "downloadUrl": "%s" }\n' \
             "$ANDROID_VERSION" \
             "$ANDROID_VERSION_CODE" \
             "$ANDROID_DOWNLOAD_URL" \
             > public/update-version.json
-          if [ "$IOS_BUILD_SUCCEEDED" = "true" ]; then
-            IOS_DOWNLOAD_URL="https://github.com/More-CI-Minutes/EllieDanceBuilds/releases/download/v${IOS_VERSION}/Ellie-Dance-Storage.ipa"
-            test -s ../downloads/ios/Ellie-Dance-Storage.ipa
-            printf '{ "version": "%s", "build": %s, "downloadUrl": "%s" }\n' \
-              "$IOS_VERSION" \
-              "$IOS_BUILD" \
-              "$IOS_DOWNLOAD_URL" \
-              > public/ios-version.json
-          else
-            echo "iOS build did not succeed; keeping the previous iOS version JSON."
-          fi
+
           git config user.name "github-actions[bot]"
           git config user.email \
             "41898282+github-actions[bot]@users.noreply.github.com"
+
           git add -A -- \
             public/_redirects \
-            public/update-version.json \
-            public/ios-version.json
+            public/update-version.json
+
           if ! git diff --cached --quiet; then
-            git commit -m "Publish Ellie app download links and versions [skip ci]"
+            git commit -m "Publish Ellie Fire TV download [skip ci]"
             git push origin HEAD:main
           else
-            echo "No website metadata changes to publish."
+            echo "No Fire TV website changes to publish."
           fi
 
   # ==========================================
-  # CREATE COMPLETE RELEASE
+  # CREATE COMPLETE GITHUB RELEASE
   # ==========================================
   publish-release:
     name: Publish GitHub Release
@@ -533,6 +515,15 @@ jobs:
           name: Ellie-iOS-IPA
           path: release/ios
 
+      - name: Verify release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s release/firetv/Ellie-Dance-Storage-Fire-TV.apk
+          test -s release/windows/Ellie-Dance-Storage-Setup.exe
+          test -s release/ios/Ellie-Dance-Storage.ipa
+          ls -lh release/firetv release/windows release/ios
+
       - name: Create GitHub release
         uses: softprops/action-gh-release@v2
         with:
@@ -542,10 +533,12 @@ jobs:
           target_commitish: ${{ github.sha }}
           body: |
             Automated Ellie Dance Storage release.
+
             Included:
             - Fire TV APK
             - Windows desktop installer
             - iOS unsigned IPA
+
             The iOS IPA is unsigned and requires an
             appropriate Apple signing and installation method.
           files: |
@@ -555,3 +548,99 @@ jobs:
           draft: false
           prerelease: false
           make_latest: true
+
+  # ==========================================
+  # PUBLISH THE NEW IPA TO THE WEBSITE
+  # ==========================================
+  publish-ios-website:
+    name: Publish Latest iOS IPA to Website
+    runs-on: ubuntu-latest
+    needs:
+      - build-ios
+      - publish-release
+      - publish-downloads
+    if: >-
+      needs.build-ios.result == 'success' &&
+      needs.publish-release.result == 'success' &&
+      needs.publish-downloads.result == 'success'
+    steps:
+      - name: Download the IPA from this build
+        uses: actions/download-artifact@v4
+        with:
+          name: Ellie-iOS-IPA
+          path: downloads/ios
+
+      - name: Verify the new IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          IPA="downloads/ios/Ellie-Dance-Storage.ipa"
+          test -s "$IPA"
+          unzip -t "$IPA"
+          ls -lh "$IPA"
+          sha256sum "$IPA"
+
+      - name: Checkout Ellie website repository
+        uses: actions/checkout@v5
+        with:
+          repository: AitherNexus/EllieDanceStoreage
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: source
+          fetch-depth: 0
+
+      - name: Replace website IPA and version metadata
+        shell: bash
+        env:
+          IOS_VERSION: 1.0.${{ github.run_number }}
+          IOS_BUILD: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+
+          cd source
+          git fetch origin main
+          git reset --hard origin/main
+
+          mkdir -p public
+
+          # Replace the actual static IPA served by Cloudflare Pages.
+          install -m 0644 \
+            ../downloads/ios/Ellie-Dance-Storage.ipa \
+            public/Ellie-Dance-Storage.ipa
+
+          # Verify that the website copy is exactly the downloaded build.
+          cmp \
+            ../downloads/ios/Ellie-Dance-Storage.ipa \
+            public/Ellie-Dance-Storage.ipa
+
+          # Point update checks to the matching GitHub release.
+          IOS_DOWNLOAD_URL="https://github.com/More-CI-Minutes/EllieDanceBuilds/releases/download/v${IOS_VERSION}/Ellie-Dance-Storage.ipa"
+
+          printf '{ "version": "%s", "build": %s, "downloadUrl": "%s" }\n' \
+            "$IOS_VERSION" \
+            "$IOS_BUILD" \
+            "$IOS_DOWNLOAD_URL" \
+            > public/ios-version.json
+
+          echo "Published website IPA:"
+          ls -lh public/Ellie-Dance-Storage.ipa
+          echo "Published version metadata:"
+          cat public/ios-version.json
+
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Force-add the IPA in case the repository ignores *.ipa files.
+          git add -f public/Ellie-Dance-Storage.ipa
+          git add public/ios-version.json
+
+          if git diff --cached --quiet; then
+            echo "::error::No website IPA or metadata changes were detected."
+            exit 1
+          fi
+
+          git commit -m "Publish iOS IPA ${IOS_VERSION} [skip ci]"
+          git push origin HEAD:main
+
+          echo "iOS IPA and version metadata pushed successfully."
